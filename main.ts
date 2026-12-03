@@ -11,8 +11,8 @@
 // MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
@@ -23,12 +23,22 @@ const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
 // Start from an empty output directory: a previous run's stale files (a
 // removed screenshot, an old dossier) must never leak into this run, or
-// two runs of the same entry would write different bytes.
-if (existsSync(out)) rmSync(out, { recursive: true, force: true });
+// two runs of the same entry would write different bytes. The grader's
+// /output is a mount point the program may not remove, rename or chmod,
+// so clear only the entries inside it, never the directory itself.
 mkdirSync(out, { recursive: true });
+for (const entry of readdirSync(out)) rmSync(join(out, entry), { recursive: true, force: true });
 cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
 mkdirSync(join(out, 'screenshots'), { recursive: true });
 if (existsSync(join(here, 'screenshots'))) cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
+
+// The grader reads /output as another user, so every file it holds must
+// be world-readable (0644) and every directory world-readable and
+// enterable (0755). Files copied out of the read-only repository keep
+// their 0444/0555 modes, which already satisfy that, but normalise them
+// anyway so a run never depends on the source modes.
+normaliseModes(join(out, 'game'));
+normaliseModes(join(out, 'screenshots'));
 
 // The scorer's own caps (reference/gate.json): only text_max_bytes shapes
 // the bytes; the others refuse an entry the scorer would refuse (more than
@@ -48,6 +58,7 @@ try {
     join(out, 'dossier.json'),
     buildDossier(out, caps),
   );
+  chmodSync(join(out, 'dossier.json'), 0o644);
 } catch (err) {
   if (!(err instanceof DossierError)) throw err;
   // buildDossier stops at its first refusal; print every one, each path
@@ -58,6 +69,20 @@ try {
 }
 
 // ---- dossier refusals: this block is the same in every make.fun game and app kit's main.ts ----
+
+/** Set every file under `dir` to 0644 and every directory to 0755. */
+function normaliseModes(dir: string): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      chmodSync(path, 0o755);
+      normaliseModes(path);
+    } else if (entry.isFile()) {
+      chmodSync(path, 0o644);
+    }
+  }
+  chmodSync(dir, 0o755);
+}
 
 /**
  * Every refusal buildDossier would make of `dir` under `caps`, one line
